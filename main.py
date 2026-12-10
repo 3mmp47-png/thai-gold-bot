@@ -24,6 +24,11 @@ from portfolio_tracker import (
     record_buy,
     record_sell,
 )
+from signal_stats import (
+    evaluate_active_round,
+    format_signal_stats_message,
+    open_signal_round_if_idle,
+)
 from telegram_bot import (
     build_trading_keyboard,
     poll_telegram_updates,
@@ -171,6 +176,30 @@ def run_realtime_loop(dry_run: bool = False, max_runtime_sec: int = 0) -> None:
                 signal, bar_key = _get_latest_actionable_signal(df_ind)
                 _latest_cached_price = signal.thai_gold_price
 
+                latest_high = float(df_ind["High"].iloc[-1])
+                latest_low = float(df_ind["Low"].iloc[-1])
+
+                # 0. Automatic BUY-to-SELL Signal Round Statistics Tracker
+                closed_round, round_msg = evaluate_active_round(
+                    current_price=signal.thai_gold_price,
+                    bar_high=latest_high,
+                    bar_low=latest_low,
+                    signal_action=signal.action,
+                )
+                if round_msg:
+                    open_pos = get_open_positions()
+                    latest_id = open_pos[-1]["trade_id"] if open_pos else None
+                    kb = build_trading_keyboard(
+                        current_price=signal.thai_gold_price,
+                        tp=signal.take_profit,
+                        sl=signal.stop_loss,
+                        trade_id=latest_id,
+                        action=signal.action,
+                        confidence=signal.confidence,
+                        entry_low=signal.entry_low,
+                    )
+                    send_telegram_message(round_msg, dry_run=dry_run, reply_markup=kb)
+
                 # 1. Check if any user-recorded BUY position reached TP / Trailing Lock / SL
                 pos_alerts = check_open_positions_alerts(signal.thai_gold_price)
                 for pos, alert_text in pos_alerts:
@@ -198,6 +227,16 @@ def run_realtime_loop(dry_run: bool = False, max_runtime_sec: int = 0) -> None:
                     gta = fetch_live_gta_price()
                     news = fetch_gold_news(limit=6)
                     message = generate_ai_analysis(signal, news, gta)
+
+                    # Automatically start counting 1 round whenever bot alerts BUY
+                    if signal.action == "BUY":
+                        started_round = open_signal_round_if_idle(signal)
+                        if started_round:
+                            message += (
+                                f"\n\n📌 *[โหมดสถิติบอทอัตโนมัติ]* เริ่มนับ **รอบที่ #{started_round['round_id']}** "
+                                f"@ `{started_round['entry_price']:,.0f}` บ. "
+                                f"(TP `{started_round['tp']:,.0f}` / SL `{started_round['sl']:,.0f}` — ระบบจะปิดรอบและคำนวณ % ชนะให้อัตโนมัติเมื่อถึงจุดขาย)"
+                            )
                     open_pos = get_open_positions()
                     latest_id = open_pos[-1]["trade_id"] if open_pos else None
                     kb = build_trading_keyboard(
@@ -244,6 +283,7 @@ def main() -> None:
     parser.add_argument("--sim-buy", type=float, help="Simulate tapping the Buy button at a given price")
     parser.add_argument("--sim-sell", type=float, help="Simulate tapping the Sell button at a given price")
     parser.add_argument("--stats", action="store_true", help="Show user portfolio and cumulative trading stats")
+    parser.add_argument("--bot-stats", action="store_true", help="Show automatic BUY-to-SELL bot round statistics")
     parser.add_argument("--max-runtime-sec", type=int, default=0, help="Max runtime in seconds for cloud shift runners")
     args = parser.parse_args()
 
@@ -258,6 +298,8 @@ def main() -> None:
         else:
             print("⚠️ ไม่มีไม้ซื้อที่เปิดค้างอยู่")
         print(format_stats_message(current_price=args.sim_sell))
+    elif args.bot_stats:
+        print(format_signal_stats_message())
     elif args.stats:
         print(format_stats_message())
     elif args.backtest:

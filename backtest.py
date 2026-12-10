@@ -60,12 +60,12 @@ def simulate_5day_backtest(
                 exit_price = position["tp"]
                 exit_reason = "TP"
             else:
-                # Move SL to lock in +110 THB gross profit once price rallies at least +190 THB
-                if high_p >= position["entry_price"] + 190.0:
-                    new_sl = position["entry_price"] + 110.0
-                    if new_sl > position["sl"]:
-                        position["sl"] = new_sl
-                        position["locked_profit"] = True
+                # ATR-adaptive Trailing Profit Lock from the TradeSignal itself
+                t_trig = position.get("trail_trigger", 0.0)
+                t_lock = position.get("trail_lock", 0.0)
+                if t_trig > 0 and high_p >= t_trig and t_lock > position["sl"]:
+                    position["sl"] = t_lock
+                    position["locked_profit"] = True
 
             if exit_price is not None and exit_reason is not None:
                 gross = exit_price - position["entry_price"]
@@ -93,6 +93,8 @@ def simulate_5day_backtest(
                     "entry_price": float(row["Close"]),
                     "tp": sig.take_profit,
                     "sl": sig.stop_loss,
+                    "trail_trigger": sig.trail_trigger,
+                    "trail_lock": sig.trail_lock,
                 }
 
     # Close any open position at the end of the 5-day window (mark-to-market)

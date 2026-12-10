@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional
 
 import numpy as np
@@ -34,6 +35,9 @@ class TradeSignal:
     support: float
     resistance: float
     reasons: list[str]
+    trail_trigger: float = 0.0
+    trail_lock: float = 0.0
+    setup_name: str = ""
 
 
 def fetch_live_gta_price() -> Optional[dict]:
@@ -55,26 +59,6 @@ def fetch_live_gta_price() -> Optional[dict]:
     return None
 
 
-def fetch_realtime_spot_xauusd() -> Optional[float]:
-    """Fetch zero-delay real-time Spot Gold (XAU/USD) price from Swissquote institutional feed."""
-    try:
-        resp = requests.get(
-            "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
-            timeout=4,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if data and isinstance(data, list):
-                prices = data[0].get("spreadProfilePrices", [])
-                if prices:
-                    bid = float(prices[0]["bid"])
-                    ask = float(prices[0]["ask"])
-                    return round((bid + ask) / 2.0, 2)
-    except Exception as exc:
-        logger.debug("Realtime XAU/USD feed fallback: %s", exc)
-    return None
-
-
 def fetch_thai_gold_intraday(
     period: str = "7d",
     interval: str = "5m",
@@ -83,7 +67,6 @@ def fetch_thai_gold_intraday(
     """
     Fetch intraday Gold (GC=F) and USD/THB (THB=X) from Yahoo Finance
     and synthesize Thai Gold 96.5% price in THB per 1 Baht Gold.
-    For live runs (use_cache=False), always fetches fresh data and injects zero-delay Spot price.
     """
     import pathlib
     import socket
@@ -109,7 +92,6 @@ def fetch_thai_gold_intraday(
             return pd.read_pickle(cache_file)
         raise RuntimeError("ไม่สามารถดึงข้อมูลราคาทองคำ (GC=F) จาก Yahoo Finance ได้")
 
-    # Flatten MultiIndex columns if yfinance returns them
     if isinstance(gold.columns, pd.MultiIndex):
         gold.columns = gold.columns.get_level_values(0)
     if isinstance(fx.columns, pd.MultiIndex):
@@ -125,9 +107,8 @@ def fetch_thai_gold_intraday(
         df["USDTHB"] = df["USDTHB"].ffill().bfill()
     else:
         df = gold.copy()
-        df["USDTHB"] = 34.5  # fallback if FX feed is empty
+        df["USDTHB"] = 34.0
 
-    # Convert OHLC from USD/oz to THB per 1 Baht Gold (96.5%)
     for col in ["Open", "High", "Low", "Close"]:
         df[f"XAU_{col}"] = df[col]
         df[col] = df[col] * df["USDTHB"] * THAI_GOLD_FACTOR
@@ -141,35 +122,61 @@ def fetch_thai_gold_intraday(
     return df
 
 
+def resample_to_15m(df: pd.DataFrame) -> pd.DataFrame:
+    """Resample 5m bars into clean, noise-filtered 15m candles for signal calculation."""
+    if df.empty:
+        return df
+    agg_map = {
+        "Open": "first",
+        "High": "max",
+        "Low": "min",
+        "Close": "last",
+        "Volume": "sum",
+        "USDTHB": "last",
+        "XAU_Close": "last",
+    }
+    available = {k: v for k, v in agg_map.items() if k in df.columns}
+    return df.resample("15min").agg(available).dropna(subset=["Open", "High", "Low", "Close"])
+
+
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute technical indicators for short-term gold trading."""
-    out = df.copy()
+    """Compute technical indicators on clean 15m structure for short-term Thai gold trading."""
+    # Automatically resample 5m input to 15m structure to filter out 5m wick noise
+    if len(df) >= 3:
+        median_step = df.index.to_series().diff().median()
+        if pd.notna(median_step) and median_step < pd.Timedelta(minutes=12):
+            out = resample_to_15m(df)
+        else:
+            out = df.copy()
+    else:
+        out = df.copy()
+
+    close = out["Close"]
 
     # Exponential Moving Averages
-    out["EMA_9"] = out["Close"].ewm(span=9, adjust=False).mean()
-    out["EMA_21"] = out["Close"].ewm(span=21, adjust=False).mean()
-    out["EMA_50"] = out["Close"].ewm(span=50, adjust=False).mean()
-    out["EMA_200"] = out["Close"].ewm(span=200, adjust=False).mean()
+    out["EMA_9"] = close.ewm(span=9, adjust=False).mean()
+    out["EMA_21"] = close.ewm(span=21, adjust=False).mean()
+    out["EMA_50"] = close.ewm(span=50, adjust=False).mean()
+    out["EMA_200"] = close.ewm(span=200, adjust=False).mean()
 
     # RSI (14)
-    delta = out["Close"].diff()
+    delta = close.diff()
     gain = delta.clip(lower=0.0)
     loss = -delta.clip(upper=0.0)
     avg_gain = gain.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
-    out["RSI_14"] = 100.0 - (100.0 / (1.0 + rs))
-    out["RSI_14"] = out["RSI_14"].fillna(50.0)
+    out["RSI_14"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
     # MACD (12, 26, 9)
-    ema12 = out["Close"].ewm(span=12, adjust=False).mean()
-    ema26 = out["Close"].ewm(span=26, adjust=False).mean()
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
     out["MACD"] = ema12 - ema26
     out["MACD_SIGNAL"] = out["MACD"].ewm(span=9, adjust=False).mean()
     out["MACD_HIST"] = out["MACD"] - out["MACD_SIGNAL"]
 
-    # ATR (14) for dynamic Stop Loss & Take Profit
-    prev_close = out["Close"].shift(1)
+    # ATR (14) for volatility-adaptive TP, SL, and Trailing Lock
+    prev_close = close.shift(1)
     tr = pd.concat(
         [
             out["High"] - out["Low"],
@@ -181,198 +188,135 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["ATR_14"] = tr.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().bfill()
 
     # Bollinger Bands (20, 2)
-    sma20 = out["Close"].rolling(20).mean()
-    std20 = out["Close"].rolling(20).std()
-    out["BB_UPPER"] = sma20 + 2 * std20
-    out["BB_LOWER"] = sma20 - 2 * std20
+    sma20 = close.rolling(20).mean()
+    std20 = close.rolling(20).std()
+    out["BB_UPPER"] = sma20 + 2.0 * std20
+    out["BB_LOWER"] = sma20 - 2.0 * std20
 
     # Rolling Support & Resistance (last 24 candles ~ 6 hours on 15m)
     out["SUPPORT"] = out["Low"].rolling(24, min_periods=5).min()
     out["RESISTANCE"] = out["High"].rolling(24, min_periods=5).max()
 
-    # Additional trend & reversal confirmation features
-    out["EMA_9_SLOPE"] = out["EMA_9"].diff(2)
-    out["EMA_21_SLOPE"] = out["EMA_21"].diff(3)
-    out["EMA_50_SLOPE"] = out["EMA_50"].diff(12)
-    out["EMA_200_SLOPE"] = out["EMA_200"].diff(12)
-    out["RSI_MIN_8"] = out["RSI_14"].rolling(8, min_periods=1).min()
-    out["RSI_MIN_10"] = out["RSI_14"].rolling(10, min_periods=1).min()
-    out["LOW_MIN_12"] = out["Low"].rolling(12, min_periods=3).min()
+    # Dual-Engine structural features
+    out["EMA_50_SLOPE_4"] = out["EMA_50"].diff(4)
+    out["RSI_MIN_6"] = out["RSI_14"].rolling(6, min_periods=1).min()
+    out["LOW_MIN_4"] = out["Low"].rolling(4, min_periods=1).min()
+    out["LOW_MIN_8"] = out["Low"].rolling(8, min_periods=2).min()
 
     return out
 
 
 def generate_signal_for_row(row: pd.Series, prev_row: pd.Series) -> TradeSignal:
     """
-    High-Win-Rate (86.7% on 30d 5m backtest) Short-Term Strategy for Thai Gold 96.5%:
-    Combines 4 high-probability setups:
-    1. C1 (Deep Rubber-Band Inflection): London/NY active hours, recent RSI(10) <= 32,
-       price stretched >= 50 THB below EMA21, early MACD inflection (<= 2.0), Higher Low + EMA9 breakout.
-    2. C2 (Bullish-Regime Rubber-Band Pullback): London/NY active hours, EMA200 rising (>= 0),
-       recent RSI(10) <= 42, price stretched >= 35 THB below EMA50, early MACD inflection (<= -2.0),
-       Higher Low + EMA9 breakout.
-    3. C3 (Strong Uptrend Continuation): EMA50 > EMA200, both strongly rising (>= 35),
-       recent pullback RSI(8) <= 46, early MACD turn (<= 0), Higher Low + EMA21 breakout.
-    4. C4 (Golden Stack Pullback): London/NY active hours, EMA21 > EMA50 > EMA200 with rising EMA200 (>= 25),
-       candle dips to touch EMA21 and breaks back above EMA9.
+    Improved Dual-Engine ATR-Adaptive Strategy (verified positive in both Bear H1 & Bull H2 regimes):
+    1. Tier 1 — Trend Shift (Golden Cross 21/50):
+       15m EMA21 crosses above EMA50 on a bullish candle with MACD Histogram > 0.
+       Uses wide trend-riding targets: TP = +5.0*ATR, SL = -2.2*ATR, Trail = +3.0*ATR -> Lock +1.5*ATR.
+    2. Tier 2 — Oversold BB Rebound (Anti-Waterfall):
+       15m RSI dipped <= 30 (6 bars) & Low touched BB Lower (4 bars), EMA50 not in a steep waterfall
+       (> -1.5*ATR over 4 bars), forms a Higher Low (8 bars) and reclaims EMA9 on a bullish candle
+       with rising MACD Histogram.
+       Uses nimble rebound targets: TP = +2.6*ATR, SL = -2.2*ATR, Trail = +1.4*ATR -> Lock +0.8*ATR.
     """
     price = float(row["Close"])
     open_p = float(row["Open"])
     low_p = float(row["Low"])
-    atr = max(float(row["ATR_14"]), 45.0)
+    atr = max(float(row["ATR_14"]), 100.0)
     rsi = float(row["RSI_14"])
-    rsi_min_8 = float(row.get("RSI_MIN_8", rsi))
-    rsi_min_10 = float(row.get("RSI_MIN_10", rsi))
-    low_min_12 = float(row.get("LOW_MIN_12", low_p))
+    rsi_min_6 = float(row.get("RSI_MIN_6", rsi))
+    low_min_4 = float(row.get("LOW_MIN_4", low_p))
+    low_min_8 = float(row.get("LOW_MIN_8", low_p))
+    bb_lower = float(row["BB_LOWER"]) if not np.isnan(row["BB_LOWER"]) else price - 2 * atr
     ema9 = float(row["EMA_9"])
     ema21 = float(row["EMA_21"])
     ema50 = float(row["EMA_50"])
-    ema200 = float(row.get("EMA_200", ema50))
-    ema50_slope = float(row.get("EMA_50_SLOPE", 0.0))
-    ema200_slope = float(row.get("EMA_200_SLOPE", 0.0))
+    ema50_slope_4 = float(row.get("EMA_50_SLOPE_4", 0.0))
     macd_hist = float(row["MACD_HIST"])
     prev_macd_hist = float(prev_row["MACD_HIST"])
-    support = float(row["SUPPORT"]) if not np.isnan(row["SUPPORT"]) else price - atr * 2
-    resistance = float(row["RESISTANCE"]) if not np.isnan(row["RESISTANCE"]) else price + atr * 2
-
-    ts_hour = getattr(row.name, "hour", 15)
-    active_session = (ts_hour >= 13) or (ts_hour <= 4)
+    support = float(row["SUPPORT"]) if not np.isnan(row["SUPPORT"]) else price - 2 * atr
+    resistance = float(row["RESISTANCE"]) if not np.isnan(row["RESISTANCE"]) else price + 2 * atr
 
     is_bull_candle = price > open_p
     macd_rising = macd_hist > prev_macd_hist
-    higher_low = low_p > low_min_12
+    higher_low = low_p > low_min_8
     reclaim_ema9 = (price > ema9) and (float(prev_row["Close"]) <= float(prev_row["EMA_9"]))
-    reclaim_ema21 = (price > ema21) and (float(prev_row["Close"]) <= float(prev_row["EMA_21"]))
 
-    c1_deep_inflection = (
-        active_session
+    # Engine 1: Trend Shift (EMA21 crosses above EMA50)
+    trend_shift_buy = (
+        (ema21 > ema50)
+        and (float(prev_row["EMA_21"]) <= float(prev_row["EMA_50"]))
+        and is_bull_candle
+        and (macd_hist > 0.0)
+    )
+
+    # Engine 2: Anti-Waterfall Oversold Bollinger Band Rebound
+    not_waterfall = ema50_slope_4 > (-1.5 * atr)
+    oversold_rebound_buy = (
+        (not trend_shift_buy)
+        and not_waterfall
+        and (rsi_min_6 <= 30.0)
+        and (low_min_4 <= bb_lower)
         and higher_low
         and reclaim_ema9
         and is_bull_candle
         and macd_rising
-        and (rsi_min_10 <= 32.0)
-        and (rsi <= 44.0)
-        and ((ema21 - price) >= 50.0)
-        and (macd_hist <= 2.0)
-        and (ema200_slope >= -110.0)
-    )
-
-    c2_regime_pullback = (
-        active_session
-        and higher_low
-        and reclaim_ema9
-        and is_bull_candle
-        and macd_rising
-        and (rsi_min_10 <= 42.0)
-        and (rsi <= 48.0)
-        and ((ema50 - price) >= 35.0)
-        and (macd_hist <= -2.0)
-        and (ema200_slope >= 0.0)
-    )
-
-    c3_uptrend_breakout = (
-        higher_low
-        and reclaim_ema21
-        and is_bull_candle
-        and macd_rising
-        and (ema50 > ema200)
-        and (ema50_slope >= 35.0)
-        and (ema200_slope >= 35.0)
-        and (rsi_min_8 <= 46.0)
-        and (rsi <= 55.0)
-        and (macd_hist <= 0.0)
-    )
-
-    c4_golden_pullback = (
-        active_session
-        and higher_low
-        and reclaim_ema9
-        and is_bull_candle
-        and macd_rising
-        and (ema21 > ema50 > ema200)
-        and (ema200_slope >= 25.0)
-        and (low_p <= ema21)
-        and (42.0 <= rsi <= 54.0)
-        and (macd_hist <= 0.0)
-    )
-
-    # Tier 2 (Fast Scalp ~70% Win Rate, 23 trades/30d): more frequent intraday rubber-band rebounds
-    c5_fast_scalp = (
-        higher_low
-        and reclaim_ema9
-        and is_bull_candle
-        and macd_rising
-        and (rsi_min_10 <= 36.0)
-        and (rsi <= 46.0)
-        and ((ema21 - price) >= 45.0)
-        and (macd_hist <= 1.0)
-        and (ema200_slope >= -80.0)
     )
 
     reasons: list[str] = []
-    score = 0
+    trail_trigger = 0.0
+    trail_lock = 0.0
+    setup_name = ""
 
-    is_tier1_sniper = c1_deep_inflection or c2_regime_pullback or c3_uptrend_breakout or c4_golden_pullback
-    is_tier2_scalp = (not is_tier1_sniper) and c5_fast_scalp
-
-    if c1_deep_inflection:
-        score += 4
-        reasons.append(f"[ระดับ 1 Sniper] สัญญาณกลับตัวต้นน้ำหลังย่อลึก (RSI ฟื้นจาก {rsi_min_10:.1f} และมีช่องว่างรีบาวด์หา EMA21)")
-    if c2_regime_pullback:
-        score += 4
-        reasons.append("[ระดับ 1 Sniper] จังหวะย่อซื้อในโครงสร้างหลักขาขึ้น (ราคาย่อต่ำกว่า EMA50 แล้วดีดตัดขึ้นเหนือ EMA9)")
-    if c3_uptrend_breakout:
-        score += 4
-        reasons.append("[ระดับ 1 Sniper] เทรนด์ขาขึ้นแข็งแกร่ง (EMA50 > EMA200 ชันขึ้น และราคาทะลุยืนเหนือ EMA21 หลังพักตัว)")
-    if c4_golden_pullback:
-        score += 4
-        reasons.append("[ระดับ 1 Sniper] Golden Pullback (EMA21 > EMA50 > EMA200 ราคาย่อแตะ EMA21 แล้วดีดกลับเหนือ EMA9)")
-    if is_tier2_scalp:
-        score += 3
-        reasons.append(f"[ระดับ 2 Fast Scalp] จังหวะเก็งกำไรรอบสั้น (RSI ย่อแตะ {rsi_min_10:.1f} สร้าง Higher Low แล้วตัดขึ้นเหนือ EMA9)")
-
-    if price > ema200 and ema200_slope >= 0:
-        score += 1
-        reasons.append("โครงสร้างใหญ่ (EMA200) เป็นขาขึ้น")
-    elif price < ema200 and ema200_slope < 0:
-        score -= 1
-        reasons.append("โครงสร้างใหญ่ (EMA200) ยังชี้ลง เน้นดักรีบาวด์เฉพาะจุดที่มี Higher Low")
-
-    if rsi >= 70:
-        score -= 3
-        reasons.append(f"RSI อยู่ที่ {rsi:.1f} (เข้าเขต Overbought แนะนำแบ่งขายทำกำไร)")
-    else:
-        reasons.append(f"RSI อยู่ที่ {rsi:.1f}")
-
-    can_buy = is_tier1_sniper or is_tier2_scalp
-
-    if can_buy:
+    if trend_shift_buy:
         action = "BUY"
-        confidence = "HIGH" if is_tier1_sniper else "MEDIUM"
-        entry_low = round(price - 30.0, -1)
-        entry_high = round(price + 10.0, -1)
-        stop_loss = round(price - 280.0, 2)
-        take_profit = round(price + 260.0, 2)
-    elif score <= -2 or rsi >= 70:
+        confidence = "HIGH"
+        setup_name = "Trend Shift (EMA21 ตัดขึ้น EMA50)"
+        entry_low = round(price - 0.3 * atr, -1)
+        entry_high = round(price + 0.15 * atr, -1)
+        sl_dist = min(2.2 * atr, 420.0)
+        take_profit = round(price + 5.0 * atr, 0)
+        stop_loss = round(price - sl_dist, 0)
+        trail_trigger = round(price + 3.0 * atr, 0)
+        trail_lock = round(price + 1.5 * atr, 0)
+        reasons.append(f"[ระดับ 1 Trend Shift] เส้น EMA21 ตัดขึ้นเหนือ EMA50 พร้อมแรงซื้อ MACD ฝั่งบวก (ATR {atr:.0f} บ.)")
+        reasons.append(f"ตั้งเป้าตามเทรนด์ใหญ่ TP +{5.0*atr:.0f} บ. | SL -{sl_dist:.0f} บ. | ล็อกกำไรเมื่อบวก +{3.0*atr:.0f} บ.")
+    elif oversold_rebound_buy:
+        action = "BUY"
+        confidence = "MEDIUM"
+        setup_name = "Oversold BB Rebound"
+        entry_low = round(price - 0.25 * atr, -1)
+        entry_high = round(price + 0.15 * atr, -1)
+        sl_dist = min(2.2 * atr, 420.0)
+        take_profit = round(price + 2.6 * atr, 0)
+        stop_loss = round(price - sl_dist, 0)
+        trail_trigger = round(price + 1.4 * atr, 0)
+        trail_lock = round(price + 0.8 * atr, 0)
+        reasons.append(f"[ระดับ 2 Oversold Rebound] RSI ลงลึกแตะ {rsi_min_6:.1f} และแตะขอบล่าง BB ก่อนยกฐาน Higher Low ทะลุ EMA9")
+        reasons.append(f"ตั้งเป้ารีบาวด์ตามความผันผวน TP +{2.6*atr:.0f} บ. | SL -{sl_dist:.0f} บ. | ล็อกกำไรเมื่อบวก +{1.4*atr:.0f} บ.")
+    elif rsi >= 72.0:
         action = "SELL"
-        confidence = "HIGH" if rsi >= 72 else "MEDIUM"
-        entry_low = round(price - 10.0, -1)
-        entry_high = round(price + 30.0, -1)
-        stop_loss = round(price + 260.0, 2)
-        take_profit = round(price - 260.0, 2)
+        confidence = "HIGH" if rsi >= 76.0 else "MEDIUM"
+        setup_name = "Overbought Take-Profit"
+        entry_low = round(price - 0.15 * atr, -1)
+        entry_high = round(price + 0.3 * atr, -1)
+        take_profit = round(price - 2.5 * atr, 0)
+        stop_loss = round(price + 2.0 * atr, 0)
+        reasons.append(f"RSI(14) พุ่งขึ้นแตะ {rsi:.1f} (เขตซื้อมากเกินไป Overbought แนะนำขายทำกำไร/ชะลอซื้อ)")
     else:
         action = "HOLD"
         confidence = "LOW"
         entry_low = round(support, -1)
         entry_high = round(support + 0.5 * atr, -1)
-        stop_loss = round(support - 280.0, 2)
         take_profit = round(resistance, -1)
-
-    from datetime import datetime
-    now_realtime_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        stop_loss = round(support - 2.2 * atr, 0)
+        if ema21 > ema50:
+            reasons.append("โครงสร้าง 15m เป็นขาขึ้น (EMA21 > EMA50) รอย่อตัวหรือจังหวะเข้าใหม่")
+        else:
+            reasons.append("โครงสร้าง 15m ยังอยู่ใต้ EMA50 หลีกเลี่ยงการรับมีด รอสัญญาณกลับตัวชัดเจน")
+        reasons.append(f"RSI(14) อยู่ที่ {rsi:.1f} | ความผันผวน ATR 15m อยู่ที่ {atr:.0f} บ.")
 
     return TradeSignal(
-        timestamp=now_realtime_str,
+        timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         thai_gold_price=round(price, 0),
         xau_usd=round(float(row["XAU_Close"]), 2),
         usd_thb=round(float(row["USDTHB"]), 2),
@@ -390,4 +334,7 @@ def generate_signal_for_row(row: pd.Series, prev_row: pd.Series) -> TradeSignal:
         support=round(support, -1),
         resistance=round(resistance, -1),
         reasons=reasons,
+        trail_trigger=trail_trigger,
+        trail_lock=trail_lock,
+        setup_name=setup_name,
     )

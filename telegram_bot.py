@@ -13,6 +13,7 @@ from portfolio_tracker import (
     record_buy,
     record_sell,
 )
+from signal_stats import format_signal_stats_message
 
 logger = logging.getLogger(__name__)
 
@@ -43,16 +44,16 @@ def build_trading_keyboard(
 
     if action == "BUY":
         if confidence == "HIGH":
-            banner_text = "🔥🟢 ระดับ 1 (มั่นใจสูงสุด 85%+): แนะนำเข้าซื้อทันที! 🟢🔥"
+            banner_text = "🔥🟢 ระดับ 1 (Trend Shift): แนะนำเข้าซื้อทันที! 🟢🔥"
             buy_label = f"🟢🛒 กดซื้อระดับ 1 (@ {p_int:,} บ.) — บันทึกไม้ซื้อ"
         else:
-            banner_text = "⚡🟢 ระดับ 2 (มั่นใจ ~70%): จังหวะเก็งกำไรระยะสั้น! 🟢⚡"
+            banner_text = "⚡🟢 ระดับ 2 (Oversold BB): จังหวะเข้าซื้อรีบาวด์! 🟢⚡"
             buy_label = f"🟢🛒 กดซื้อระดับ 2 (@ {p_int:,} บ.) — บันทึกไม้ซื้อ"
     elif action == "SELL":
-        banner_text = "🚨🔴 มั่นใจสูง: แนะนำขายทำกำไรตอนนี้! 🔴🚨"
+        banner_text = "🚨🔴 Overbought: แนะนำขายทำกำไรตอนนี้! 🔴🚨"
         buy_label = f"🟢🛒 กดซื้อ (@ {p_int:,} บ.) — บันทึกไม้ซื้อ"
     else:
-        banner_text = f"⏳🟡 ความมั่นใจต่ำ: รอย่อแถว {wait_int:,} บ. ค่อยซื้อ 🟡⏳"
+        banner_text = f"⏳🟡 รอดูจังหวะ: รอย่อแถว {wait_int:,} บ. ค่อยซื้อ 🟡⏳"
         buy_label = f"🟢🛒 กดซื้อ (@ {p_int:,} บ.) — บันทึกไม้ซื้อ"
 
     if trade_id is not None:
@@ -67,8 +68,9 @@ def build_trading_keyboard(
             [{"text": banner_text, "callback_data": "check_now"}],
             [{"text": buy_label, "callback_data": buy_cb}],
             [{"text": sell_label, "callback_data": sell_cb}],
+            [{"text": "📈 สถิติบอท (รอบอัตโนมัติ: ซื้อ ➔ ขาย)", "callback_data": "bot_stats"}],
             [
-                {"text": "📊 ดูสถิติพอร์ตของฉัน", "callback_data": "stats"},
+                {"text": "📊 พอร์ตที่ฉันกดเอง", "callback_data": "stats"},
                 {"text": "🔄 อัปเดตราคาตอนนี้", "callback_data": "check_now"},
             ],
         ]
@@ -275,6 +277,18 @@ def poll_telegram_updates(
                             kb = build_trading_keyboard(price)
                             send_telegram_message(msg, reply_markup=kb, chat_id_override=chat_id)
 
+                    elif data == "bot_stats":
+                        _answer_callback(cq_id, "📈 กำลังดึงสถิติรอบอัตโนมัติของบอท...")
+                        live_p = get_current_price_fn()
+                        open_pos = get_open_positions()
+                        latest_id = open_pos[-1]["trade_id"] if open_pos else None
+                        kb = build_trading_keyboard(live_p, trade_id=latest_id)
+                        send_telegram_message(
+                            format_signal_stats_message(current_price=live_p),
+                            reply_markup=kb,
+                            chat_id_override=chat_id,
+                        )
+
                     elif data == "stats":
                         _answer_callback(cq_id, "📊 กำลังดึงสถิติพอร์ตของคุณ...")
                         live_p = get_current_price_fn()
@@ -315,6 +329,14 @@ def poll_telegram_updates(
                         kb = build_trading_keyboard(live_p)
                         send_telegram_message(welcome, reply_markup=kb, chat_id_override=chat_id)
                         trigger_analysis_fn(chat_id)
+                    elif text.startswith("/botstats"):
+                        live_p = get_current_price_fn()
+                        kb = build_trading_keyboard(live_p)
+                        send_telegram_message(
+                            format_signal_stats_message(current_price=live_p),
+                            reply_markup=kb,
+                            chat_id_override=chat_id,
+                        )
                     elif text.startswith("/stats"):
                         live_p = get_current_price_fn()
                         kb = build_trading_keyboard(live_p)
