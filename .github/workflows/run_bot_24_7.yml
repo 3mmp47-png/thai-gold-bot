@@ -37,9 +37,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TIMEFRAME: 5m
+          TIMEFRAME: 1h
           SPREAD_THB: "50"
-          CHECK_INTERVAL_SEC: "300"
+          CHECK_INTERVAL_SEC: "600"
         run: python main.py --max-runtime-sec 19500
 
       - name: Save user trade history and portfolio stats back to repository
