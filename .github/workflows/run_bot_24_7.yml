@@ -47,7 +47,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add user_portfolio.json user_trade_history.csv || true
+          git add user_portfolio.json user_trade_history.csv signal_stats.json signal_rounds.csv || true
           git diff --staged --quiet || (git commit -m "Auto-update user trade stats [skip ci]" && git push) || true
 
       - name: Immediately chain next 5.5-hour shift (Zero-Gap 24/7 Self-Trigger)
