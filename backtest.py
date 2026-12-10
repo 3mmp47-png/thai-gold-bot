@@ -56,16 +56,18 @@ def simulate_5day_backtest(
             if low_p <= position["sl"]:
                 exit_price = position["sl"]
                 exit_reason = "TRAILING_TP" if position.get("locked_profit", False) else "SL"
-            elif high_p >= position["tp"]:
-                exit_price = position["tp"]
-                exit_reason = "TP"
             else:
-                # ATR-adaptive Trailing Profit Lock from the TradeSignal itself
-                t_trig = position.get("trail_trigger", 0.0)
-                t_lock = position.get("trail_lock", 0.0)
-                if t_trig > 0 and high_p >= t_trig and t_lock > position["sl"]:
-                    position["sl"] = t_lock
-                    position["locked_profit"] = True
+                # Chandelier Trailing Stop: once peak rallies >= trail_trigger, trail SL at peak - trail_distance
+                if high_p > position["peak"]:
+                    position["peak"] = high_p
+                    t_trig = position.get("trail_trigger", 0.0)
+                    t_dist = position.get("trail_distance", 0.0)
+                    if t_trig > 0 and t_dist > 0 and position["peak"] >= t_trig:
+                        new_sl = round(position["peak"] - t_dist, 0)
+                        if new_sl > position["sl"]:
+                            position["sl"] = new_sl
+                            if new_sl > position["entry_price"]:
+                                position["locked_profit"] = True
 
             if exit_price is not None and exit_reason is not None:
                 gross = exit_price - position["entry_price"]
@@ -91,10 +93,11 @@ def simulate_5day_backtest(
                 position = {
                     "entry_time": ts,
                     "entry_price": float(row["Close"]),
+                    "peak": float(row["Close"]),
                     "tp": sig.take_profit,
                     "sl": sig.stop_loss,
                     "trail_trigger": sig.trail_trigger,
-                    "trail_lock": sig.trail_lock,
+                    "trail_distance": sig.trail_distance,
                 }
 
     # Close any open position at the end of the 5-day window (mark-to-market)
@@ -156,9 +159,11 @@ def simulate_5day_backtest(
     return trades, summary
 
 
-def run_backtest(days: int = 30, interval: str = TIMEFRAME, output_dir: str = ".") -> dict:
-    # Fetch 35 days so indicators warm up cleanly before the 30-day window
-    fetch_days = max(days + 5, 14)
+def run_backtest(days: int = 180, interval: str = TIMEFRAME, output_dir: str = ".") -> dict:
+    # Fetch extra days for EMA50/ATR14 warmup
+    fetch_days = max(days + 15, 60) if interval == "1h" else max(days + 5, 14)
+    if fetch_days > 180 and interval == "1h":
+        fetch_days = 180
     df = fetch_thai_gold_intraday(period=f"{fetch_days}d", interval=interval, use_cache=True)
     df_ind = add_indicators(df)
 

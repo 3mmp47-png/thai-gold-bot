@@ -11,11 +11,11 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
-# Market & Trading Parameters
-TIMEFRAME = os.getenv("TIMEFRAME", "5m")           # 5m, 15m, 1h
-LOOKBACK_DAYS = int(os.getenv("LOOKBACK_DAYS", "30"))
+# Market & Trading Parameters (1H Swing Trend-Following)
+TIMEFRAME = os.getenv("TIMEFRAME", "1h")           # 1h swing beats Thai gold 50-100 THB spread
+LOOKBACK_DAYS = int(os.getenv("LOOKBACK_DAYS", "60"))
 SPREAD_THB = float(os.getenv("SPREAD_THB", "50"))  # ~50 THB for online gold apps, 100 THB for physical bar
-CHECK_INTERVAL_SEC = int(os.getenv("CHECK_INTERVAL_SEC", "300"))  # 5 minutes
+CHECK_INTERVAL_SEC = int(os.getenv("CHECK_INTERVAL_SEC", "600"))  # Check every 10 minutes
 
 # Thai Gold Conversion Constants (1 Baht Gold = 15.244g, 96.5% purity, 1 Troy Oz = 31.1035g)
 THAI_BAHT_GOLD_GRAMS = 15.244

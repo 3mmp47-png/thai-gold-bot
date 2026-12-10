@@ -39,17 +39,10 @@ def fetch_gold_news(limit: int = 6) -> list[dict]:
 
 def _build_signal_banner(signal: TradeSignal) -> str:
     if signal.action == "BUY":
-        if signal.confidence == "HIGH":
-            return (
-                "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n"
-                "🟢 *สัญญาณ: แนะนำเข้าซื้อทันที (ระดับ 1: Trend Shift)*\n"
-                "🔥 *จุดเปลี่ยนเทรนด์ขาขึ้น (EMA21 ตัดขึ้น EMA50 + ATR Adaptive)*\n"
-                "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
-            )
         return (
             "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\n"
-            "🟢 *สัญญาณ: จังหวะเข้าซื้อรีบาวด์ (ระดับ 2: Oversold BB)*\n"
-            "⚡ *ย่อลึกแตะกรอบล่าง BB + ยกฐาน Higher Low (Anti-Waterfall)*\n"
+            "🟢 *สัญญาณ 1H SWING: แนะนำเข้าซื้อ (Golden Cross)*\n"
+            "🔥 *EMA21 ตัดขึ้น EMA50 บนกราฟ 1 ชม. + Chandelier Trailing*\n"
             "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
         )
     if signal.action == "SELL":
@@ -83,7 +76,7 @@ def build_rule_based_reason(signal: TradeSignal, news: list[dict], gta: Optional
 
     return (
         f"{banner}\n\n"
-        f"🪙 *ราคาทองคำไทย 96.5% (Real-Time 5m)*\n"
+        f"🪙 *ราคาทองคำไทย 96.5% (1H Swing Trend-Following)*\n"
         f"⏰ เวลา: `{signal.timestamp[:19]}`\n"
         f"💰 *ราคาประเมินตลาดโลก:* `{signal.thai_gold_price:,.0f}` บาท/บาททอง\n"
         f"🌍 Spot Gold: `${signal.xau_usd:,.2f}` | USD/THB: `{signal.usd_thb:.2f}`"

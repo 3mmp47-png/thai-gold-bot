@@ -111,7 +111,7 @@ def _get_latest_actionable_signal(df_ind):
 def run_once(dry_run: bool = False, chat_id_override: Optional[str] = None) -> str:
     """Fetch latest Thai Gold data + news, generate analysis, and send Telegram alert with manual Buy/Sell buttons."""
     global _latest_cached_price
-    fetch_days = min(max(LOOKBACK_DAYS, 7), 14)
+    fetch_days = 60 if TIMEFRAME == "1h" else min(max(LOOKBACK_DAYS, 7), 14)
     df = fetch_thai_gold_intraday(period=f"{fetch_days}d", interval=TIMEFRAME)
     df_ind = add_indicators(df)
     signal, _ = _get_latest_actionable_signal(df_ind)
@@ -166,7 +166,7 @@ def run_realtime_loop(dry_run: bool = False, max_runtime_sec: int = 0) -> None:
     )
     last_action: Optional[str] = None
     alerted_bars: set[str] = set()
-    fetch_days = min(max(LOOKBACK_DAYS, 7), 14)
+    fetch_days = 60 if TIMEFRAME == "1h" else min(max(LOOKBACK_DAYS, 7), 14)
 
     try:
         while True:
